@@ -353,7 +353,8 @@ export default class BasesButtonsPlugin extends Plugin {
 	}
 
 	private handleKeyboardActivation(event: KeyboardEvent) {
-		if (event.key !== "Enter") return;
+		if (event.key !== "Enter" || event.isComposing || event.repeat) return;
+		if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
 
 		const button = this.getEventButton(event) ?? this.getSelectedBaseButton(event);
 		if (!button) return;
@@ -373,15 +374,72 @@ export default class BasesButtonsPlugin extends Plugin {
 
 	private getSelectedBaseButton(event: Event): HTMLButtonElement | null {
 		const eventTarget = (event as UIEvent).targetNode;
-		const target = eventTarget?.instanceOf(HTMLElement) ? eventTarget : activeDocument.activeElement;
-		const root = target?.closest<HTMLElement>(".bases-view") ?? activeDocument;
-		const targetCell = target?.closest<HTMLElement>(".bases-td");
-		const selectedCell = targetCell?.querySelector(".bases-buttons-plugin-button")
-			? targetCell
-			: this.findSelectedButtonCell(root);
+		const activeElement = activeDocument.activeElement;
+		const target = eventTarget?.instanceOf(HTMLElement) ? eventTarget : activeElement;
+		const root = target?.closest<HTMLElement>(".bases-view")
+			?? activeElement?.closest?.<HTMLElement>(".bases-view")
+			?? this.getActiveBasesViewRoot();
 
+		const targetCell = target?.closest<HTMLElement>(".bases-td");
+		const targetCellButton = targetCell?.querySelector<HTMLButtonElement>(".bases-buttons-plugin-button") ?? null;
+		if (targetCellButton && this.buttonTargets.has(targetCellButton)) return targetCellButton;
+
+		if (!root) return null;
+
+		// Bases marks the keyboard-focused cell with the .bases-table-active-cell
+		// overlay, not with a class on the cell itself. Find the button under
+		// that overlay so Enter runs the button on the first press.
+		const activeCellButton = this.getButtonUnderActiveCellOverlay(root);
+		if (activeCellButton) return activeCellButton;
+
+		const selectedCell = this.findSelectedButtonCell(root);
 		const button = selectedCell?.querySelector<HTMLButtonElement>(".bases-buttons-plugin-button") ?? null;
 		return button && this.buttonTargets.has(button) ? button : null;
+	}
+
+	private getActiveBasesViewRoot(): HTMLElement | null {
+		const leafContainer = this.app.workspace.activeLeaf?.view.containerEl;
+		const leafRoot = leafContainer?.querySelector<HTMLElement>(".bases-view") ?? null;
+		if (leafRoot) return leafRoot;
+		return activeDocument.querySelector<HTMLElement>(".bases-view");
+	}
+
+	private getButtonUnderActiveCellOverlay(root: HTMLElement): HTMLButtonElement | null {
+		// The overlay can sit slightly outside .bases-view (in the scroll area),
+		// so look for it in the leaf while matching cells inside this view only.
+		const overlayScope: ParentNode = root.closest<HTMLElement>(".workspace-leaf-content") ?? root;
+		const overlays = Array.from(overlayScope.querySelectorAll<HTMLElement>(".bases-table-active-cell"));
+		for (const overlay of overlays) {
+			if (!overlay.isConnected) continue;
+			const rect = overlay.getBoundingClientRect();
+			if (rect.width < 1 || rect.height < 1) continue;
+			const centerX = rect.left + rect.width / 2;
+			const centerY = rect.top + rect.height / 2;
+			const doc = overlay.ownerDocument;
+
+			for (const el of doc.elementsFromPoint(centerX, centerY)) {
+				if (el === overlay || overlay.contains(el)) continue;
+				const cell = el.closest?.<HTMLElement>(".bases-td");
+				if (!cell || !root.contains(cell)) continue;
+				const button = cell.querySelector<HTMLButtonElement>(".bases-buttons-plugin-button");
+				if (button && this.buttonTargets.has(button)) return button;
+			}
+
+			// Fallback when the overlay does not take part in hit testing:
+			// match the cell by its position under the overlay centre.
+			for (const cell of Array.from(root.querySelectorAll<HTMLElement>(".bases-td"))) {
+				const button = cell.querySelector<HTMLButtonElement>(".bases-buttons-plugin-button");
+				if (!button || !this.buttonTargets.has(button)) continue;
+				const cellRect = cell.getBoundingClientRect();
+				if (
+					centerX >= cellRect.left && centerX <= cellRect.right &&
+					centerY >= cellRect.top && centerY <= cellRect.bottom
+				) {
+					return button;
+				}
+			}
+		}
+		return null;
 	}
 
 	private findSelectedButtonCell(root: ParentNode): HTMLElement | null {
